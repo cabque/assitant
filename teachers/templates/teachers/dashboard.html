@@ -74,7 +74,7 @@
                             <td>{{ submission.score_item.name }}</td>
                             <td>{{ submission.submitted_at|date:"Y-m-d H:i" }}</td>
                             <td>
-                                <a href="{% url 'teachers:home' %}" class="btn btn-primary btn-sm">审核</a>
+                                <a href="{% url 'submission-detail' submission.pk %}" class="btn btn-primary btn-sm">审核</a>
                             </td>
                         </tr>
                         {% endfor %}
