@@ -459,7 +459,7 @@
                             <li class="nav-item">
                                 <a class="nav-link" href="{% url 'students:home' %}">首页</a>
                             </li>
-                            {% if user.teacherprofile or user.is_superuser %}<!-- 教师和管理员账号 -->
+                            {% if user.is_staff %}<!-- 教师和管理员账号 -->
                             <!-- 管理中心按钮 - 教师和管理员账号可见 -->
                             <li class="nav-item dropdown">
                                 <a class="nav-link dropdown-toggle" href="#" id="adminDropdown" role="button" data-toggle="dropdown" aria-haspopup="true" aria-expanded="false">
@@ -469,6 +469,7 @@
                                     <li><a class="dropdown-item" href="{% url 'students:studentprofile-list' %}">学生信息管理</a></li>
                                     <li><a class="dropdown-item" href="{% url 'students:submission-list' %}">提交记录管理</a></li>
                                     <li><a class="dropdown-item" href="{% url 'students:scoreitem-list' %}">加分项目管理</a></li>
+                                    <li><a class="dropdown-item" href="{% url 'teachers:teacher_dashboard' %}">教师端</a></li>
                                     <li class="dropdown-divider"></li>
                                     <li><a class="dropdown-item" href="{% url 'admin:index' %}" target="_blank">后台管理</a></li>
                                 </ul>
@@ -572,8 +573,6 @@
             }
         });
     </script>
-    
-    <!-- 数据持久化功能 -->
-    <script src="{% static 'js/data_persistence.js' %}"></script>
+
 </body>
 </html>

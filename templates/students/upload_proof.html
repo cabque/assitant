@@ -67,12 +67,7 @@
                                             <option value="{{ item.id }}">{{ item.name }} ({{ item.score }}分) - {{ item.get_category_display }}</option>
                                         {% endfor %}
                                     {% else %}
-                                        <!-- 默认选项，确保下拉框有内容 -->
-                                        <option value="1">校级一等奖学金 (3.0分) - 奖学金</option>
-                                        <option value="2">省级竞赛二等奖 (2.5分) - 竞赛</option>
-                                        <option value="3">发表论文 (2.0分) - 论文</option>
-                                        <option value="4">校级优秀学生 (1.5分) - 其他</option>
-                                        <option value="5">专利授权 (3.5分) - 专利</option>
+                                        <option value="">暂无加分项目，请先联系老师添加</option>
                                     {% endif %}
                                 </select>
                                 {% if errors.score_item %}
@@ -83,7 +78,7 @@
                             <div class="form-group">
                                 <label for="proof_file" class="form-label">上传证明文件 <span class="text-danger">*</span></label>
                                 <input type="file" class="form-control {% if errors.proof_file %}is-invalid{% endif %}" id="proof_file" name="proof_file" accept=".pdf,.doc,.docx,.jpg,.jpeg,.png">
-                                <div class="form-text">支持PDF、Word、图片等格式的文件</div>
+                                <div class="form-text">支持 PDF、Word、JPG、PNG，单个文件不超过 10MB</div>
                                 {% if errors.proof_file %}
                                     <div class="error-message">{{ errors.proof_file }}</div>
                                 {% endif %}

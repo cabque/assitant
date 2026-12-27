@@ -124,7 +124,7 @@
                                         <td>{{ submission.score_item.name }}</td>
                                         <td>{{ submission.score_item.score }}分</td>
                                         {% if submission.proof_file %}
-                                            <td><a href="{{ submission.proof_file.url }}" target="_blank" class="text-primary">查看文件</a></td>
+                                            <td><a href="{% url 'students:submission-proof' submission.id %}" target="_blank" rel="noopener" class="text-primary">查看文件</a></td>
                                         {% else %}
                                             <td>-</td>
                                         {% endif %}

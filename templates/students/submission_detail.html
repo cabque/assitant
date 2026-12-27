@@ -79,7 +79,7 @@
             <div class="row">
                 <dt class="col-sm-3">文件:</dt>
                 <dd class="col-sm-9">
-                    <a href="{{ submission.proof_file.url }}" target="_blank">
+                    <a href="{% url 'students:submission-proof' submission.id %}" target="_blank" rel="noopener">
                         {{ submission.proof_file.name }}
                     </a>
                 </dd>
@@ -101,7 +101,7 @@
             <hr>
             {% endif %}
             
-            {% if submission.status == 'reviewed' %}
+            {% if submission.status == 'approved' or submission.status == 'rejected' %}
             <h4>审核信息</h4>
             <dl class="row">
                 <dt class="col-sm-3">审核人:</dt>

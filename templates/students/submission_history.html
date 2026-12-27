@@ -140,7 +140,7 @@
                                         <td>{{ submission.score_item.score }}</td>
                                         <td>
                                             {% if submission.proof_file %}
-                                            <a href="{{ submission.proof_file.url }}" target="_blank">查看文件</a>
+                                            <a href="{% url 'students:submission-proof' submission.id %}" target="_blank" rel="noopener">查看文件</a>
                                             {% else %}
                                             <span class="text-muted">无</span>
                                             {% endif %}

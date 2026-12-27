@@ -5,7 +5,7 @@ from rest_framework.reverse import reverse
 from rest_framework.views import APIView
 from django.utils import timezone
 from django.shortcuts import render, get_object_or_404, redirect
-from django.http import HttpResponseRedirect, JsonResponse
+from django.http import FileResponse, HttpResponse, HttpResponseRedirect, JsonResponse
 from django.contrib.auth import logout, authenticate, login
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.models import User, Group
@@ -13,6 +13,7 @@ from django.contrib.auth.forms import AuthenticationForm
 from django.contrib import messages
 from django.db import connection
 import logging
+import os
 
 from students.models import Submission
 from .models import StudentProfile, Submission, ScoreItem, StudentInfoChangeLog
@@ -59,11 +60,9 @@ from .models import StudentProfile, Submission, ScoreItem
 # 非常简单的home视图，不使用任何装饰器
 def home(request):
     """网站总首页"""
-    # 强制设置总学生数为1，因为我们已经确认数据库中有一个学生档案
-    # 这样可以确保首页正确显示学生数量
-    total_students = 1
-    
-    # 获取其他统计信息
+    # 统计真实的学生数量（排除管理员账号）。
+    total_students = StudentProfile.objects.exclude(user__is_superuser=True).count()
+
     try:
         total_submissions = Submission.objects.count()
         pending_submissions = Submission.objects.filter(status='pending').count()
@@ -465,42 +464,61 @@ def submission_reject(request, pk):
     return Response({'status': '提交已驳回'})
 
 # 详情页面视图函数
+@login_required
 def submission_detail(request, pk):
-    print(f"submission_detail view called with pk={pk}")
-    try:
-        submission = Submission.objects.filter(pk=pk).first()
-        
-        # 如果找不到提交记录
-        if not submission:
-            context = {
+    submission = (
+        Submission.objects.select_related('student__user', 'score_item', 'reviewer')
+        .filter(pk=pk)
+        .first()
+    )
+    if submission is None:
+        return render(
+            request,
+            'students/submission_detail.html',
+            {
                 'error': '未找到指定的提交记录',
                 'user': request.user,
                 'is_teacher': request.user.is_staff,
                 'login_url': reverse('login'),
-                'logout_url': reverse('logout')
-            }
-            return render(request, 'students/submission_detail.html', context)
-        
-        # 构建上下文数据
-        context = {
-            'submission': submission,
-            'user': request.user,
-            'is_teacher': request.user.is_staff,
-            'login_url': reverse('login'),
-            'logout_url': reverse('logout')
-        }
-        
-        return render(request, 'students/submission_detail.html', context)
-    except Exception as e:
-        print(f"Error in submission_detail: {str(e)}")
-        context = {
-            'error': f'加载提交记录时发生错误: {str(e)}',
-            'user': request.user,
-            'is_teacher': request.user.is_staff,
-            'login_url': reverse('login'),
-            'logout_url': reverse('logout')
-        }
-        return render(request, 'students/submission_detail.html', context)
+                'logout_url': reverse('logout'),
+            },
+            status=404,
+        )
+
+    if not (request.user.is_staff or submission.student.user_id == request.user.id):
+        return HttpResponse('无权查看该提交记录', status=403)
+
+    context = {
+        'submission': submission,
+        'user': request.user,
+        'is_teacher': request.user.is_staff,
+        'login_url': reverse('login'),
+        'logout_url': reverse('logout'),
+    }
+    return render(request, 'students/submission_detail.html', context)
+
+
+@login_required
+def submission_proof(request, pk):
+    """按权限返回证明材料：本人或教师/管理员可见。"""
+    submission = get_object_or_404(
+        Submission.objects.select_related('student__user'), pk=pk
+    )
+    if not (request.user.is_staff or submission.student.user_id == request.user.id):
+        return HttpResponse('无权查看该证明材料', status=403)
+
+    proof = submission.proof_file
+    if not proof:
+        return HttpResponse('未上传证明材料', status=404)
+
+    try:
+        return FileResponse(
+            proof.open('rb'),
+            as_attachment=False,
+            filename=os.path.basename(proof.name),
+        )
+    except FileNotFoundError:
+        return HttpResponse('证明材料文件不存在', status=404)
 
 
 @login_required
@@ -519,41 +537,22 @@ def upload_proof(request):
         if not proof_file:
             errors['proof_file'] = '请上传证明材料'
         
-        # 检查加分项目是否存在
+        # 检查加分项目是否存在（不再隐式创建示例数据）。
         score_item = None
         if not errors.get('score_item'):
             try:
-                # 确保score_item_id是有效的整数
                 score_item = ScoreItem.objects.get(id=int(score_item_id))
-            except ValueError:
+            except (TypeError, ValueError):
                 errors['score_item'] = '无效的加分项目选择'
             except ScoreItem.DoesNotExist:
-                # 如果是默认选项（1-5），创建对应加分项目对象
-                if score_item_id in ['1', '2', '3', '4', '5']:
-                    score_item = ScoreItem()
-                    # 根据ID设置相应的属性
-                    if score_item_id == '1':
-                        score_item.name = '校级一等奖学金'
-                        score_item.score = 3.0
-                        score_item.category = 'scholarship'
-                    elif score_item_id == '2':
-                        score_item.name = '省级竞赛二等奖'
-                        score_item.score = 2.5
-                        score_item.category = 'competition'
-                    elif score_item_id == '3':
-                        score_item.name = '发表论文'
-                        score_item.score = 2.0
-                        score_item.category = 'thesis'
-                    elif score_item_id == '4':
-                        score_item.name = '校级优秀学生'
-                        score_item.score = 1.5
-                        score_item.category = 'other'
-                    elif score_item_id == '5':
-                        score_item.name = '专利授权'
-                        score_item.score = 3.5
-                        score_item.category = 'patent'
-                else:
-                    errors['score_item'] = '指定的加分项目不存在'
+                errors['score_item'] = '指定的加分项目不存在'
+
+        if proof_file:
+            extension = os.path.splitext(proof_file.name)[1].lower()
+            if extension not in {'.pdf', '.doc', '.docx', '.jpg', '.jpeg', '.png'}:
+                errors['proof_file'] = '仅支持 PDF、Word、JPG、PNG 格式的证明文件'
+            elif proof_file.size > 10 * 1024 * 1024:
+                errors['proof_file'] = '单个证明文件不能超过 10MB'
         
         if errors:
             # 获取所有可用的加分项目
@@ -583,24 +582,9 @@ def upload_proof(request):
                     'grade': '未设置',
                     'class_name': '未设置',
                     'email': request.user.email or '',
-                    'admission_date': timezone.now().date()
                 }
             )
-        
-        # 最后一次确保student_profile已保存到数据库并拥有主键
-        student_profile.save()
-        
-        # 创建提交记录
-        # 如果score_item没有主键，先检查并创建实际的数据库记录
-        if not hasattr(score_item, 'pk') or score_item.pk is None:
-            # 检查数据库中是否已存在同名同类型的加分项目
-            existing_item = ScoreItem.objects.filter(name=score_item.name, category=score_item.category).first()
-            if existing_item:
-                score_item = existing_item
-            else:
-                # 保存到数据库
-                score_item.save()
-                
+
         submission = Submission.objects.create(
             student=student_profile,
             score_item=score_item,
@@ -712,17 +696,25 @@ def debug_profile(request):
 
 @login_required
 def personal_info(request):
-    """个人信息中心视图，支持查看和修改个人信息"""
-    # 权限检查：管理员和老师不能访问个人信息页面
+    """个人信息中心视图：学生查看和维护自己的档案。"""
     if request.user.is_staff:
         messages.error(request, '您没有权限访问此页面')
         return redirect('home')
-    
-    from django.db import connection
-    
-    # 处理POST请求 - 修改个人信息
+
+    profile, _ = StudentProfile.objects.get_or_create(
+        user=request.user,
+        defaults={
+            'full_name': request.user.get_full_name() or request.user.username,
+            'student_id': f'USER{request.user.id}',
+            'major': '未设置',
+            'grade': '未设置',
+            'class_name': '未设置',
+            'email': request.user.email or '',
+        },
+    )
+
+    errors = {}
     if request.method == 'POST':
-        # 获取表单数据
         username = request.POST.get('username', '').strip()
         student_id = request.POST.get('student_id', '').strip()
         full_name = request.POST.get('full_name', '').strip()
@@ -731,149 +723,53 @@ def personal_info(request):
         class_name = request.POST.get('class_name', '').strip()
         email = request.POST.get('email', '').strip()
         phone = request.POST.get('phone', '').strip()
-        
-        # 验证字段
-        errors = {}
+
         if not username:
             errors['username'] = '用户名不能为空'
-        
+        elif len(username) > 150:
+            errors['username'] = '用户名不能超过150个字符'
         if not student_id:
             errors['student_id'] = '学号不能为空'
-        
+        elif len(student_id) > 20:
+            errors['student_id'] = '学号不能超过20个字符'
         if not full_name:
             errors['full_name'] = '姓名不能为空'
-        
-        # 检查用户名是否已存在（排除当前用户）
-        if username != request.user.username:
-            with connection.cursor() as cursor:
-                cursor.execute("SELECT COUNT(*) FROM auth_user WHERE username = %s", [username])
-                if cursor.fetchone()[0] > 0:
-                    errors['username'] = '用户名已被使用'
-        
-        # 检查学号是否已存在（排除当前用户）
-        with connection.cursor() as cursor:
-            cursor.execute("""
-                SELECT student_id FROM students_studentprofile 
-                WHERE user_id = %s
-            """, [request.user.id])
-            result = cursor.fetchone()
-            existing_student_id = result[0] if result else None
-            
-            if student_id != existing_student_id:
-                cursor.execute("""
-                    SELECT COUNT(*) FROM students_studentprofile 
-                    WHERE student_id = %s AND user_id != %s
-                """, [student_id, request.user.id])
-                if cursor.fetchone()[0] > 0:
-                    errors['student_id'] = '学号已被使用'
-        
-        # 如果没有错误，更新数据
+        elif len(full_name) > 100:
+            errors['full_name'] = '姓名不能超过100个字符'
+        if email and len(email) > 100:
+            errors['email'] = '邮箱不能超过100个字符'
+
+        if not errors.get('username') and username != request.user.username:
+            if User.objects.filter(username=username).exclude(pk=request.user.pk).exists():
+                errors['username'] = '用户名已被使用'
+        if not errors.get('student_id') and student_id != profile.student_id:
+            if StudentProfile.objects.filter(student_id=student_id).exclude(pk=profile.pk).exists():
+                errors['student_id'] = '学号已被使用'
+
         if not errors:
-            # 更新用户名
-            if username != request.user.username:
-                with connection.cursor() as cursor:
-                    cursor.execute("UPDATE auth_user SET username = %s WHERE id = %s", [username, request.user.id])
-                request.user.refresh_from_db()
-            
-            # 更新用户邮箱
-            if email != request.user.email:
-                with connection.cursor() as cursor:
-                    cursor.execute("UPDATE auth_user SET email = %s WHERE id = %s", [email, request.user.id])
-                request.user.refresh_from_db()
-            
-            # 更新或创建学生档案
-            with connection.cursor() as cursor:
-                cursor.execute("""
-                    INSERT INTO students_studentprofile (
-                        user_id, full_name, student_id, major, grade, 
-                        class_name, email, phone, total_score, last_updated
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 0, CURRENT_TIMESTAMP)
-                    ON CONFLICT (user_id) DO UPDATE SET
-                        full_name = excluded.full_name,
-                        student_id = excluded.student_id,
-                        major = excluded.major,
-                        grade = excluded.grade,
-                        class_name = excluded.class_name,
-                        email = excluded.email,
-                        phone = excluded.phone,
-                        total_score = 0,
-                        last_updated = CURRENT_TIMESTAMP
-                """, [
-                    request.user.id,
-                    full_name,
-                    student_id,
-                    major,
-                    grade,
-                    class_name,
-                    email,
-                    phone
-                ])
-            
-            # 添加成功消息
+            if username != request.user.username or email != request.user.email:
+                request.user.username = username
+                request.user.email = email
+                request.user.save(update_fields=['username', 'email'])
+
+            profile.full_name = full_name
+            profile.student_id = student_id
+            profile.major = major
+            profile.grade = grade
+            profile.class_name = class_name
+            profile.email = email
+            profile.phone = phone
+            profile.save()
+
             messages.success(request, '个人信息更新成功！')
             return redirect('students:personal-info')
-    else:
-        errors = {}
-    
-    # GET请求 - 获取学生档案数据
-    with connection.cursor() as cursor:
-        cursor.execute("""
-            SELECT full_name, student_id, major, grade, class_name, email, phone 
-            FROM students_studentprofile 
-            WHERE user_id = %s
-        """, [request.user.id])
-        row = cursor.fetchone()
-    
-    # 如果找不到档案，创建一个默认的
-    if not row:
-        # 使用默认值创建档案
-        with connection.cursor() as cursor:
-            cursor.execute("""
-                INSERT INTO students_studentprofile (
-                    user_id, full_name, student_id, major, grade, 
-                    class_name, email, phone, total_score, last_updated
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 0, CURRENT_TIMESTAMP)
-            """, [
-                request.user.id,
-                request.user.get_full_name() or request.user.username,
-                '000000',
-                '计算机科学与技术',
-                '2023级',
-                '计科1班',
-                request.user.email or '',
-                ''
-            ])
-        
-        # 重新获取刚创建的数据
-        with connection.cursor() as cursor:
-            cursor.execute("""
-                SELECT full_name, student_id, major, grade, class_name, email, phone 
-                FROM students_studentprofile 
-                WHERE user_id = %s
-            """, [request.user.id])
-            row = cursor.fetchone()
-    
-    # 创建一个包含所有字段的对象
-    class SimpleProfile:
-        def __init__(self, data):
-            self.full_name = data[0]
-            self.student_id = data[1]
-            self.major = data[2]
-            self.grade = data[3]
-            self.class_name = data[4]
-            self.email = data[5]
-            self.phone = data[6]
-            self.total_score = 0  # 设置默认总加分为0
-    
-    student_profile = SimpleProfile(row)
-    
-    # 渲染个人信息页面
+
     return render(request, 'students/personal_info.html', {
-        'student_profile': student_profile,
+        'student_profile': profile,
         'errors': errors,
         'is_editing': request.method == 'POST',
         'logout_url': reverse('students:logout'),
-        'is_teacher': request.user.is_superuser or request.user.is_staff
+        'is_teacher': False,
     })
 
 
@@ -1102,7 +998,7 @@ def submission_history(request):
 
 # 移出嵌套，作为顶级类
 class ScoreItemViewSet(viewsets.ModelViewSet):
-    queryset = ScoreItem.objects.all()
+    queryset = ScoreItem.objects.all().order_by('id')
     serializer_class = ScoreItemSerializer
     permission_classes = [permissions.AllowAny]  # 默认允许所有访问
 
@@ -1216,9 +1112,6 @@ class ScoreItemViewSet(viewsets.ModelViewSet):
     
     def create(self, request, *args, **kwargs):
         # 处理HTML表单提交和Ajax请求
-        print(f"ScoreItemViewSet.create() 被调用，方法: {request.method}")
-        print(f"请求头: {dict(request.headers)}")
-        print(f"请求数据: {dict(request.POST)}")
         
         if request.method == 'POST':
             # 从表单获取数据
@@ -1228,12 +1121,10 @@ class ScoreItemViewSet(viewsets.ModelViewSet):
             score = request.POST.get('score', '').strip()
             description = request.POST.get('description', '').strip()
             
-            print(f"接收到添加项目请求: name={name}, category={category}, level={level}, score={score}")
             
             # 基本验证
             if not all([name, category, level, score]):
                 error_msg = '请填写所有必填字段'
-                print(f"验证失败: {error_msg}")
                 
                 # 检查是否是Ajax请求
                 if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
@@ -1250,7 +1141,6 @@ class ScoreItemViewSet(viewsets.ModelViewSet):
                 existing_item = ScoreItem.objects.filter(name=name, category=category).first()
                 if existing_item:
                     error_msg = f'加分项目 "{name}" 已存在'
-                    print(f"创建失败: {error_msg}")
                     
                     if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
                         return JsonResponse({'error': error_msg}, status=400)
@@ -1262,7 +1152,6 @@ class ScoreItemViewSet(viewsets.ModelViewSet):
                 valid_categories = [choice[0] for choice in ScoreItem.CATEGORY_CHOICES]
                 if category not in valid_categories:
                     error_msg = f'无效的类别值: {category}'
-                    print(f"验证失败: {error_msg}")
                     
                     if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
                         return JsonResponse({'error': error_msg}, status=400)
@@ -1279,7 +1168,6 @@ class ScoreItemViewSet(viewsets.ModelViewSet):
                 )
                 
                 success_msg = f'加分项目 "{score_item.name}" 创建成功'
-                print(f"创建成功: {success_msg}")
                 
                 # 检查是否是Ajax请求
                 if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
@@ -1290,7 +1178,6 @@ class ScoreItemViewSet(viewsets.ModelViewSet):
                 return redirect('students:scoreitem-list' + '?success=true')
             except ValueError:
                 error_msg = '分值必须是有效的数字'
-                print(f"验证失败: {error_msg}")
                 
                 if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
                     return JsonResponse({'error': error_msg}, status=400)
@@ -1298,7 +1185,6 @@ class ScoreItemViewSet(viewsets.ModelViewSet):
                 messages.error(request, error_msg)
             except Exception as e:
                 error_msg = f'创建加分项目失败: {str(e)}'
-                print(f"创建失败: {error_msg}, 异常类型: {type(e).__name__}")
                 
                 if request.headers.get('X-Requested-With') == 'XMLHttpRequest':
                     return JsonResponse({'error': error_msg}, status=500)
@@ -1436,17 +1322,14 @@ class StudentProfileViewSet(viewsets.ModelViewSet):
             }
             
             # 直接使用硬编码数据来测试显示
-            print(f"处理学生: {student.full_name}, ID: {student.id}, 学号: {student.student_id}")
             
             # 从数据库查询实际的提交统计数据
             try:
                 student_info['submission_count'] = Submission.objects.filter(student=student).count()
                 student_info['approved_count'] = Submission.objects.filter(student=student, status='approved').count()
-                print(f"查询实际数据: {student.full_name} 提交{student_info['submission_count']}, 通过{student_info['approved_count']}")
             except Exception as e:
                 student_info['submission_count'] = 0
                 student_info['approved_count'] = 0
-                print(f"查询数据出错: {str(e)}")
             
             students_with_stats.append(student_info)
                 # 使用前面已正确构建的students_with_stats列表，不进行覆盖
@@ -1575,23 +1458,18 @@ class StudentProfileViewSet(viewsets.ModelViewSet):
             )
         return super().check_object_permissions(request, obj)
 
+@login_required
 def student_detail(request, pk):
     # 处理学生详情页面
-    print(f"\n=== student_detail 视图函数被调用 ===")
-    print(f"请求路径: {request.path}")
-    print(f"学生ID: {pk}")
     
     try:
         # 使用更复杂的查询确保submissions关系正确加载
         student = StudentProfile.objects.select_related('user').prefetch_related('submissions').get(pk=pk)
-        print(f"找到学生: {student.full_name} (ID: {student.id})")
         
         # 检查权限：学生只能查看自己的信息，管理员可以查看所有
         if not request.user.is_staff and student.user != request.user:
-            print("权限检查失败: 用户没有权限查看此学生信息")
             # 避免使用messages以兼容测试环境
             # messages.error(request, '您没有权限查看此学生信息')
-            print("重定向到首页")
             try:
                 return redirect('students:home')
             except:
@@ -1602,46 +1480,34 @@ def student_detail(request, pk):
             # 计算所有提交记录（包括所有状态：approved, pending, rejected, revoked等）
             # 确保使用正确的学生对象进行过滤
             submission_count_value = Submission.objects.filter(student_id=student.id).count()
-            print(f"直接使用student_id过滤: {submission_count_value}")
             # 也可以通过prefetch_related的submissions属性计算
             related_count = student.submissions.count()
-            print(f"通过related_name计算: {related_count}")
             # 两者应该一致，使用submission_count_value作为最终值
             
             # 计算通过记录数
             approved_count_value = Submission.objects.filter(student_id=student.id, status='approved').count()
             
             # 记录详细的状态统计信息用于调试
-            print(f"学生 {student.full_name} 的提交记录统计:")
-            print(f"  总提交数: {submission_count_value}")
-            print(f"  通过数: {approved_count_value}")
             
             # 计算各状态的记录数
             status_counts = {}
             for status in ['pending', 'approved', 'rejected', 'revoked']:
                 count = Submission.objects.filter(student=student, status=status).count()
                 status_counts[status] = count
-            print(f"  各状态记录数: {status_counts}")
             
             # 记录所有提交记录详情
             submissions = Submission.objects.filter(student=student)
-            print(f"  提交记录详情: {[f'{s.id}:{s.score_item.name}:{s.status}' for s in submissions]}")
             
             # 确保没有使用硬编码值
-            print(f"警告: 确认没有使用硬编码值，当前计算值为: {submission_count_value}")
             
         except Exception as e:
             # 出现错误时提供默认值
             submission_count_value = 0
             approved_count_value = 0
-            print(f"计算统计数据错误: {e}")
-            import traceback
-            traceback.print_exc()
         
         # 同时设置到student对象和上下文
         student.submission_count = submission_count_value
         student.approved_count = approved_count_value
-        print(f"设置student对象属性: submission_count={submission_count_value}, approved_count={approved_count_value}")
         
         # 构建上下文，确保所有可能需要的变量都包含在内
         context = {
@@ -1670,11 +1536,9 @@ def student_detail(request, pk):
                 'timestamp': timezone.now().strftime('%Y-%m-%d %H:%M:%S')
             }
         }
-        print(f"构建上下文完成，提交数设置为: {context['submission_count']}")
         
         return render(request, 'students/student_detail.html', context)
     except StudentProfile.DoesNotExist:
-        print("学生不存在")
         # 避免使用messages
         # messages.error(request, '学生不存在')
         try:
@@ -1682,9 +1546,6 @@ def student_detail(request, pk):
         except:
             return render(request, 'students/student_detail.html', {'student': None, 'error': '学生不存在'})
     except Exception as e:
-        print(f"加载学生信息时发生错误: {str(e)}")
-        import traceback
-        traceback.print_exc()
         # 避免使用messages
         # messages.error(request, f'加载学生信息时发生错误: {str(e)}')
         try:

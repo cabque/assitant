@@ -1,7 +1,9 @@
 # students/serializers.py
-from rest_framework import serializers
-from .models import StudentProfile, Submission, ScoreItem
 from django.contrib.auth.models import User
+from django.urls import reverse
+from rest_framework import serializers
+
+from .models import ScoreItem, StudentProfile, Submission
 
 class UserSerializer(serializers.ModelSerializer):
     class Meta:
@@ -61,20 +63,16 @@ class SubmissionSerializer(serializers.ModelSerializer):
         read_only_fields = ['status', 'reviewer', 'reviewed_at', 'proof_file_url', 'status_display']
 
     def get_reviewer(self, obj):
-        # 自定义获取审核人信息，如果有审核人且是老师，则返回老师档案信息
-        if obj.reviewer:
-            try:
-                teacher_profile = TeacherProfile.objects.get(user=obj.reviewer)
-                return TeacherProfileSerializer(teacher_profile, context=self.context).data
-            except TeacherProfile.DoesNotExist:
-                # 如果审核人不是老师，则返回用户基本信息
-                return UserSerializer(obj.reviewer, context=self.context).data
-        return None
+        if not obj.reviewer:
+            return None
+        return UserSerializer(obj.reviewer, context=self.context).data
 
     def get_proof_file_url(self, obj):
-        if obj.proof_file and hasattr(obj.proof_file, 'url'):
-            return self.context['request'].build_absolute_uri(obj.proof_file.url)
-        return None
+        if not obj.proof_file:
+            return None
+        url = reverse('students:submission-proof', args=[obj.pk])
+        request = self.context.get('request')
+        return request.build_absolute_uri(url) if request else url
     
     def update(self, instance, validated_data):
         # 允许学生撤回待审核的申请
